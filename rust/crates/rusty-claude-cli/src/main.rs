@@ -1,3 +1,13 @@
+// =============================================================================
+// Claw Code CLI 主入口
+// =============================================================================
+// 这是 claw 命令行工具的核心文件，负责：
+// 1. 命令行参数解析（parse_args → CliAction 枚举）
+// 2. 运行时组装（LiveCli / BuiltRuntime）
+// 3. 与模型 API 的桥接（AnthropicRuntimeClient）
+// 4. 工具执行调度（CliToolExecutor）
+// 5. REPL 交互循环和流式输出渲染
+// =============================================================================
 #![allow(
     dead_code,
     unused_imports,
@@ -6,9 +16,9 @@
     clippy::unnecessary_wraps,
     clippy::unused_self
 )]
-mod init;
-mod input;
-mod render;
+mod init; // 项目初始化模块（claw init 命令，创建 .claw 配置目录）
+mod input; // REPL 输入处理（rustyline 集成、Tab 补全、斜杠命令补全）
+mod render; // 终端渲染（Markdown→ANSI、语法高亮、加载动画 Spinner）
 
 use std::collections::BTreeSet;
 use std::env;
@@ -59,7 +69,9 @@ use tools::{
     execute_tool, mvp_tool_specs, GlobalToolRegistry, RuntimeToolDefinition, ToolSearchOutput,
 };
 
+// 默认使用的模型名称（Claude Opus 4.6）
 const DEFAULT_MODEL: &str = "claude-opus-4-6";
+// 根据模型名称返回最大输出 token 数（opus 较保守，其他模型给更多空间）
 fn max_tokens_for_model(model: &str) -> u32 {
     if model.contains("opus") {
         32_000
@@ -67,8 +79,7 @@ fn max_tokens_for_model(model: &str) -> u32 {
         64_000
     }
 }
-// Build-time constants injected by build.rs (fall back to static values when
-// build.rs hasn't run, e.g. in doc-test or unusual toolchain environments).
+// 构建时由 build.rs 注入的常量（git commit hash、构建日期、目标平台等）
 const DEFAULT_DATE: &str = match option_env!("BUILD_DATE") {
     Some(d) => d,
     None => "unknown",
@@ -107,6 +118,8 @@ type RuntimePluginStateBuildOutput = (
     Vec<RuntimeToolDefinition>,
 );
 
+// 程序入口：调用 run() 执行主逻辑，失败时打印错误并以退出码 1 退出。
+// 当启用了 --output-format json 时，错误也以 JSON 格式输出，方便自动化工具解析。
 fn main() {
     if let Err(error) = run() {
         let message = error.to_string();
@@ -177,6 +190,9 @@ fn merge_prompt_with_stdin(prompt: &str, stdin_content: Option<&str>) -> String 
     format!("{prompt}\n\n{trimmed}")
 }
 
+// 顶层调度函数：解析命令行参数 → 匹配到对应的 CliAction → 执行对应逻辑。
+// 这里是整个程序的路由中心，所有 CLI 子命令（prompt/repl/login/doctor 等）
+// 都从这里分发到各自的处理函数。
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = env::args().skip(1).collect();
     match parse_args(&args)? {
@@ -275,6 +291,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+// CliAction 枚举：每个变体代表一个 CLI 子命令，携带该命令所需的参数。
+// parse_args() 将原始命令行字符串解析为该枚举，run() 中通过 match 分发执行。
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum CliAction {
     DumpManifests {
@@ -3234,14 +3252,17 @@ struct ManagedSessionSummary {
     branch_name: Option<String>,
 }
 
+// LiveCli：CLI 的核心运行上下文，持有一次完整 CLI 会话所需的全部状态。
+// 包括当前使用的模型、权限模式、系统提示词、已组装的运行时、会话句柄等。
+// 在 REPL 模式中，LiveCli 会持续存活，处理用户的每一轮输入。
 struct LiveCli {
-    model: String,
-    allowed_tools: Option<AllowedToolSet>,
-    permission_mode: PermissionMode,
-    system_prompt: Vec<String>,
-    runtime: BuiltRuntime,
-    session: SessionHandle,
-    prompt_history: Vec<PromptHistoryEntry>,
+    model: String,                          // 当前使用的模型名称（如 "claude-opus-4-6"）
+    allowed_tools: Option<AllowedToolSet>,   // 限制可用的工具白名单（None = 不限制）
+    permission_mode: PermissionMode,         // 权限模式（read-only / workspace-write / danger-full-access）
+    system_prompt: Vec<String>,              // 系统提示词列表（包含 CLAUDE.md 等项目上下文）
+    runtime: BuiltRuntime,                   // 已组装的运行时（包含对话引擎、插件、MCP 等）
+    session: SessionHandle,                  // 会话持久化句柄（管理 .claw/sessions/ 下的 JSONL 文件）
+    prompt_history: Vec<PromptHistoryEntry>,  // 用户输入历史记录
 }
 
 #[derive(Debug, Clone)]
@@ -3264,12 +3285,14 @@ struct RuntimeMcpState {
     degraded_report: Option<runtime::McpDegradedReport>,
 }
 
+// BuiltRuntime：将各个子系统（对话引擎、插件、MCP）组装在一起的容器。
+// ConversationRuntime 是核心对话循环引擎，泛型参数指定了 API 客户端和工具执行器的具体实现。
 struct BuiltRuntime {
     runtime: Option<ConversationRuntime<AnthropicRuntimeClient, CliToolExecutor>>,
-    plugin_registry: PluginRegistry,
-    plugins_active: bool,
-    mcp_state: Option<Arc<Mutex<RuntimeMcpState>>>,
-    mcp_active: bool,
+    plugin_registry: PluginRegistry,               // 已加载的插件注册表
+    plugins_active: bool,                           // 插件系统是否启用
+    mcp_state: Option<Arc<Mutex<RuntimeMcpState>>>, // MCP 服务器连接状态（线程安全共享）
+    mcp_active: bool,                               // MCP 是否启用
 }
 
 impl BuiltRuntime {
@@ -6891,17 +6914,21 @@ impl runtime::PermissionPrompter for CliPermissionPrompter {
 // `detect_provider_kind(&model)`. The struct name is kept to avoid
 // churning `BuiltRuntime` and every Deref/DerefMut site that references
 // it. See ROADMAP #29 for the provider-dispatch routing fix.
+// AnthropicRuntimeClient：实现了 runtime::ApiClient trait 的具体客户端。
+// 负责将 runtime 层的 ApiRequest 转换为 api 层的 MessageRequest，
+// 然后通过 ProviderClient 发起 HTTP 流式请求，将 SSE 事件解析为 AssistantEvent 序列。
+// 名称中 "Anthropic" 是历史遗留——实际上它也支持 xAI 和 OpenAI 兼容后端。
 struct AnthropicRuntimeClient {
-    runtime: tokio::runtime::Runtime,
-    client: ApiProviderClient,
-    session_id: String,
-    model: String,
-    enable_tools: bool,
-    emit_output: bool,
-    allowed_tools: Option<AllowedToolSet>,
-    tool_registry: GlobalToolRegistry,
-    progress_reporter: Option<InternalPromptProgressReporter>,
-    reasoning_effort: Option<String>,
+    runtime: tokio::runtime::Runtime,                        // tokio 异步运行时（用于在同步上下文中运行异步 HTTP 请求）
+    client: ApiProviderClient,                                // 底层 HTTP 客户端（区分 Anthropic/xAI/OpenAI 后端）
+    session_id: String,                                       // 当前会话 ID
+    model: String,                                            // 当前使用的模型
+    enable_tools: bool,                                       // 是否在请求中携带工具定义
+    emit_output: bool,                                        // 是否在终端输出流式文本
+    allowed_tools: Option<AllowedToolSet>,                     // 工具白名单
+    tool_registry: GlobalToolRegistry,                        // 全局工具注册表（内置 + 插件 + MCP 工具）
+    progress_reporter: Option<InternalPromptProgressReporter>, // 进度汇报器（显示等待动画等）
+    reasoning_effort: Option<String>,                          // 推理力度（low/medium/high，用于 o4-mini 等模型）
 }
 
 impl AnthropicRuntimeClient {
@@ -8141,12 +8168,15 @@ fn prompt_cache_record_to_runtime_event(
     })
 }
 
+// CliToolExecutor：实现了 runtime::ToolExecutor trait 的工具执行器。
+// 当模型请求调用工具时（如 read_file、bash 等），ConversationRuntime 会调用此执行器。
+// 它负责：权限过滤（--allowedTools）→ JSON 参数解析 → 分发到具体工具实现 → 渲染输出。
 struct CliToolExecutor {
-    renderer: TerminalRenderer,
-    emit_output: bool,
-    allowed_tools: Option<AllowedToolSet>,
-    tool_registry: GlobalToolRegistry,
-    mcp_state: Option<Arc<Mutex<RuntimeMcpState>>>,
+    renderer: TerminalRenderer,                     // 终端渲染器（显示工具执行过程和结果）
+    emit_output: bool,                               // 是否在终端输出工具结果
+    allowed_tools: Option<AllowedToolSet>,            // 工具白名单过滤
+    tool_registry: GlobalToolRegistry,               // 全局工具注册表
+    mcp_state: Option<Arc<Mutex<RuntimeMcpState>>>,  // MCP 状态（用于分发 MCP 工具调用）
 }
 
 impl CliToolExecutor {

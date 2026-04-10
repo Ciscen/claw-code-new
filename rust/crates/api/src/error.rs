@@ -1,3 +1,19 @@
+// =============================================================================
+// error.rs — API 错误分类与处理
+// =============================================================================
+// ApiError 枚举覆盖了与 LLM API 通信可能遇到的所有错误场景：
+// - MissingCredentials: 缺少 API 密钥
+// - ContextWindowExceeded: 上下文窗口溢出
+// - Auth / ExpiredOAuthToken: 认证失败
+// - Http: 网络层错误
+// - Api: API 返回的业务错误（含 HTTP 状态码和错误消息）
+// - RetriesExhausted: 重试次数耗尽
+//
+// 关键方法：
+// - is_retryable(): 判断错误是否可重试
+// - safe_failure_class(): 返回安全的错误分类标签（用于遥测）
+// =============================================================================
+
 use std::env::VarError;
 use std::fmt::{Display, Formatter};
 use std::time::Duration;

@@ -1,3 +1,17 @@
+// =============================================================================
+// commands/lib.rs — 斜杠命令系统
+// =============================================================================
+// 定义了 REPL 中所有斜杠命令（如 /help、/status、/mcp、/skills 等）。
+//
+// 核心类型：
+// - SlashCommandSpec: 命令的静态规格（名称、别名、描述、参数提示）
+// - SlashCommand: 解析后的命令对象（命令名 + 参数）
+// - CommandRegistry: 命令注册表（用于 compat-harness 对齐检查）
+//
+// 每个斜杠命令都有对应的处理函数（handle_xxx_slash_command），
+// 由 CLI 层的 REPL 循环在用户输入 /xxx 时调用。
+// =============================================================================
+
 use std::collections::BTreeMap;
 use std::env;
 use std::fmt;
@@ -11,6 +25,7 @@ use runtime::{
 };
 use serde_json::{json, Value};
 
+/// 命令清单条目，用于 compat-harness 的对齐检查。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandManifestEntry {
     pub name: String,
@@ -41,13 +56,15 @@ impl CommandRegistry {
     }
 }
 
+/// 斜杠命令的静态规格定义。
+/// 每个命令包含名称、别名、简要说明、参数提示和是否支持会话恢复。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SlashCommandSpec {
-    pub name: &'static str,
-    pub aliases: &'static [&'static str],
-    pub summary: &'static str,
-    pub argument_hint: Option<&'static str>,
-    pub resume_supported: bool,
+    pub name: &'static str,                   // 命令名称（如 "help"、"status"）
+    pub aliases: &'static [&'static str],      // 别名列表
+    pub summary: &'static str,                 // 简要说明（在 /help 中显示）
+    pub argument_hint: Option<&'static str>,   // 参数提示（如 "[model]"、"<session-path>"）
+    pub resume_supported: bool,                // 是否支持在 --resume 恢复的会话中使用
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

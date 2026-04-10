@@ -1,7 +1,21 @@
+// =============================================================================
+// types.rs — API 请求/响应类型定义
+// =============================================================================
+// 定义了与 LLM API 通信所需的全部数据结构：
+// - MessageRequest: 发送给模型的请求（模型名、消息列表、工具定义等）
+// - MessageResponse: 模型返回的完整响应
+// - InputMessage / InputContentBlock: 输入消息的结构化表示
+// - OutputContentBlock: 模型输出的内容块（文本、工具调用、思考过程等）
+// - ToolDefinition: 工具的 JSON Schema 定义
+// - StreamEvent: SSE 流式事件
+// - Usage: Token 用量统计
+// =============================================================================
+
 use runtime::{pricing_for_model, TokenUsage, UsageCostEstimate};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// 发送给模型 API 的请求载荷。兼容 Anthropic 和 OpenAI 格式。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct MessageRequest {
     pub model: String,

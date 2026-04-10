@@ -1,3 +1,18 @@
+// =============================================================================
+// telemetry/lib.rs — 遥测与追踪
+// =============================================================================
+// 提供 claw 的可观测性基础设施：
+//
+// 核心类型：
+// - ClientIdentity: 客户端身份标识（应用名、版本、运行时）
+// - AnthropicRequestProfile: Anthropic API 请求配置（版本头、beta 功能、额外字段）
+// - TelemetryEvent: 遥测事件枚举（HTTP 请求开始/成功/失败、分析事件、会话追踪）
+// - TelemetrySink trait: 遥测事件接收器接口
+//   - MemoryTelemetrySink: 内存存储（用于测试）
+//   - JsonlTelemetrySink: JSONL 文件存储（生产用）
+// - SessionTracer: 会话级别的追踪器（自动递增序列号）
+// =============================================================================
+
 use std::fmt::{Debug, Formatter};
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -9,12 +24,14 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-pub const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";
-pub const DEFAULT_APP_NAME: &str = "claude-code";
-pub const DEFAULT_RUNTIME: &str = "rust";
-pub const DEFAULT_AGENTIC_BETA: &str = "claude-code-20250219";
-pub const DEFAULT_PROMPT_CACHING_SCOPE_BETA: &str = "prompt-caching-scope-2026-01-05";
+// Anthropic API 协议常量
+pub const DEFAULT_ANTHROPIC_VERSION: &str = "2023-06-01";   // API 版本
+pub const DEFAULT_APP_NAME: &str = "claude-code";            // 应用标识名
+pub const DEFAULT_RUNTIME: &str = "rust";                    // 运行时标识
+pub const DEFAULT_AGENTIC_BETA: &str = "claude-code-20250219"; // Agentic 能力的 beta 标识
+pub const DEFAULT_PROMPT_CACHING_SCOPE_BETA: &str = "prompt-caching-scope-2026-01-05"; // Prompt 缓存 beta 标识
 
+/// 客户端身份标识，用于 HTTP 请求头中的 User-Agent。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClientIdentity {
     pub app_name: String,
@@ -202,6 +219,8 @@ pub enum TelemetryEvent {
     SessionTrace(SessionTraceRecord),
 }
 
+/// 遥测事件接收器接口。所有遥测事件（HTTP 请求、分析、会话追踪）都通过此 trait 记录。
+/// 实现必须是线程安全的（Send + Sync），因为事件可能从多个线程产生。
 pub trait TelemetrySink: Send + Sync {
     fn record(&self, event: TelemetryEvent);
 }

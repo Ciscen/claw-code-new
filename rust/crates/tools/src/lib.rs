@@ -1,3 +1,31 @@
+// =============================================================================
+// tools/lib.rs — 工具系统
+// =============================================================================
+// 这个 crate 定义了 claw 的全部内置工具和工具管理基础设施：
+//
+// 核心类型：
+// - ToolSpec: 单个工具的静态规格（名称、描述、JSON Schema、权限要求）
+// - GlobalToolRegistry: 全局工具注册表，合并了内置工具 + 插件工具 + MCP 运行时工具
+// - RuntimeToolDefinition: 运行时动态注册的工具定义（来自 MCP 等）
+//
+// 核心函数：
+// - mvp_tool_specs(): 返回所有内置工具的规格列表
+// - execute_tool(): 根据工具名称分发到具体实现
+//
+// 内置工具清单：
+// - bash: 执行 Bash 命令
+// - read_file: 读取文件内容
+// - write_file: 写入文件
+// - edit_file: 编辑文件（基于文本替换）
+// - glob_search: 按模式搜索文件
+// - grep_search: 在文件内容中搜索
+// - web_search: 网络搜索
+// - web_fetch: 获取网页内容
+// - todo_write: 管理待办事项
+// - notebook_edit: 编辑 Jupyter Notebook
+// - agent / subagent: 启动子 Agent
+// =============================================================================
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -97,14 +125,17 @@ impl ToolRegistry {
     }
 }
 
+/// 工具规格：描述一个内置工具的名称、功能说明、参数 Schema 和所需权限级别。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolSpec {
-    pub name: &'static str,
-    pub description: &'static str,
-    pub input_schema: Value,
-    pub required_permission: PermissionMode,
+    pub name: &'static str,               // 工具名称（如 "read_file"、"bash"）
+    pub description: &'static str,         // 工具描述（会发送给模型，帮助模型决定何时使用）
+    pub input_schema: Value,               // JSON Schema 格式的参数定义
+    pub required_permission: PermissionMode, // 执行此工具所需的最低权限级别
 }
 
+/// 全局工具注册表：合并了内置工具、插件工具和 MCP 运行时工具。
+/// 负责工具发现（definitions）、名称归一化（normalize_allowed_tools）和分发执行。
 #[derive(Debug, Clone)]
 pub struct GlobalToolRegistry {
     plugin_tools: Vec<PluginTool>,

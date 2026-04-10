@@ -1,3 +1,14 @@
+// =============================================================================
+// client.rs — 多 Provider 路由客户端
+// =============================================================================
+// ProviderClient 是一个枚举，根据模型名称自动选择正确的 API 后端：
+// - Anthropic: claude-* 系列模型，使用 Anthropic Messages API
+// - Xai: grok-* 系列模型，使用 OpenAI 兼容协议
+// - OpenAi: 其他模型（OpenRouter、Ollama、DashScope 等），使用 OpenAI 兼容协议
+//
+// 路由逻辑：模型名以 "claude" 开头 → Anthropic；以 "grok" 开头 → xAI；其他 → OpenAI 兼容
+// =============================================================================
+
 use crate::error::ApiError;
 use crate::prompt_cache::{PromptCache, PromptCacheRecord, PromptCacheStats};
 use crate::providers::anthropic::{self, AnthropicClient, AuthSource};
@@ -5,6 +16,7 @@ use crate::providers::openai_compat::{self, OpenAiCompatClient, OpenAiCompatConf
 use crate::providers::{self, ProviderKind};
 use crate::types::{MessageRequest, MessageResponse, StreamEvent};
 
+/// 多后端 Provider 客户端。根据模型名称自动路由到 Anthropic / xAI / OpenAI 兼容后端。
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone)]
 pub enum ProviderClient {

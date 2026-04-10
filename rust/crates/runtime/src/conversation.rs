@@ -1,3 +1,25 @@
+// =============================================================================
+// conversation.rs — 核心对话循环
+// =============================================================================
+// 这是 claw 最核心的模块，定义了：
+// - ApiClient trait: 与大模型 API 通信的抽象接口
+// - ToolExecutor trait: 工具执行的抽象接口
+// - ConversationRuntime: 编排 "用户输入 → 模型响应 → 工具调用 → 返回结果" 的循环引擎
+//
+// 一轮对话的完整流程：
+// 1. 用户输入文本 → 追加到 Session
+// 2. 构建 ApiRequest（系统提示 + 全部历史消息）
+// 3. 调用 api_client.stream() 获取模型响应（流式 SSE）
+// 4. 解析响应：如果有工具调用请求 → 逐个执行
+//    4a. 运行 pre-hook（可修改输入/取消/拒绝）
+//    4b. 权限检查（permission_policy.authorize）
+//    4c. 执行工具（tool_executor.execute）
+//    4d. 运行 post-hook（可标记错误）
+//    4e. 将工具结果追加到 Session
+// 5. 如果模型没有更多工具调用 → 结束本轮
+// 6. 否则回到步骤 2，继续循环（模型可能需要根据工具结果继续思考）
+// =============================================================================
+
 use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter};
 
@@ -15,17 +37,19 @@ use crate::permissions::{
 use crate::session::{ContentBlock, ConversationMessage, Session};
 use crate::usage::{TokenUsage, UsageTracker};
 
+// 当输入 token 数超过此阈值时，自动触发会话压缩
 const DEFAULT_AUTO_COMPACTION_INPUT_TOKENS_THRESHOLD: u32 = 100_000;
 const AUTO_COMPACTION_THRESHOLD_ENV_VAR: &str = "CLAUDE_CODE_AUTO_COMPACT_INPUT_TOKENS";
 
-/// Fully assembled request payload sent to the upstream model client.
+/// 发送给上游模型 API 的完整请求载荷。
+/// 包含系统提示词和完整的对话历史消息列表。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ApiRequest {
-    pub system_prompt: Vec<String>,
-    pub messages: Vec<ConversationMessage>,
+    pub system_prompt: Vec<String>,        // 系统提示词（多段，会被拼接）
+    pub messages: Vec<ConversationMessage>, // 完整对话历史（user/assistant/tool_result 交替）
 }
 
-/// Streamed events emitted while processing a single assistant turn.
+/// 模型响应的流式事件。在处理单个 assistant 回合时逐个产生。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AssistantEvent {
     TextDelta(String),
@@ -49,12 +73,16 @@ pub struct PromptCacheEvent {
     pub token_drop: u32,
 }
 
-/// Minimal streaming API contract required by [`ConversationRuntime`].
+/// 模型 API 客户端的最小接口契约。
+/// ConversationRuntime 通过此 trait 与具体的 API 后端（Anthropic/OpenAI 等）解耦。
+/// 实现方需要将 ApiRequest 转换为 HTTP 请求，发起流式调用，返回 AssistantEvent 列表。
 pub trait ApiClient {
     fn stream(&mut self, request: ApiRequest) -> Result<Vec<AssistantEvent>, RuntimeError>;
 }
 
-/// Trait implemented by tool dispatchers that execute model-requested tools.
+/// 工具执行器的最小接口契约。
+/// 当模型请求调用工具时，ConversationRuntime 通过此 trait 分发到具体的工具实现。
+/// 输入是工具名称和 JSON 格式的参数字符串，输出是工具执行结果的文本。
 pub trait ToolExecutor {
     fn execute(&mut self, tool_name: &str, input: &str) -> Result<String, ToolError>;
 }
@@ -122,7 +150,10 @@ pub struct AutoCompactionEvent {
     pub removed_message_count: usize,
 }
 
-/// Coordinates the model loop, tool execution, hooks, and session updates.
+/// 对话运行时引擎——claw 的心脏。
+/// 负责编排：模型调用循环 → 工具执行 → Hook 触发 → 会话更新。
+/// 泛型参数 C 和 T 分别是 ApiClient 和 ToolExecutor 的具体实现，
+/// 这种设计使得核心循环可以在测试中使用 mock 实现。
 pub struct ConversationRuntime<C, T> {
     session: Session,
     api_client: C,
@@ -292,6 +323,12 @@ where
         }
     }
 
+    /// 执行一轮完整的对话。这是 claw 最核心的方法。
+    ///
+    /// 流程：用户输入 → 模型生成响应 → 提取工具调用 → 逐个执行工具 →
+    ///       将结果反馈给模型 → 循环直到模型不再请求工具调用。
+    ///
+    /// 每次工具调用都会经过：pre-hook → 权限检查 → 执行 → post-hook 的完整管线。
     #[allow(clippy::too_many_lines)]
     pub fn run_turn(
         &mut self,

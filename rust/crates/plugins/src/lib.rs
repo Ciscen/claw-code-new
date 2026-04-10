@@ -1,4 +1,19 @@
-mod hooks;
+// =============================================================================
+// plugins/lib.rs — 插件系统
+// =============================================================================
+// 管理 claw 的插件生态，支持三种插件类型：
+// - Builtin: 内置插件（随 claw 发布）
+// - Bundled: 捆绑插件（项目仓库中的 .claude-plugin/）
+// - External: 外部插件（用户从路径安装）
+//
+// 核心概念：
+// - PluginManifest: 插件清单文件（plugin.json），声明插件的元数据、工具、钩子
+// - PluginHooks: 插件钩子（PreToolUse / PostToolUse / PostToolUseFailure）
+// - PluginTool: 插件提供的工具（通过子进程执行）
+// - PluginManager: 插件的安装/启用/禁用/卸载管理器
+// =============================================================================
+
+mod hooks; // 插件钩子执行器
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Display, Formatter};
@@ -12,13 +27,13 @@ use serde_json::{Map, Value};
 
 pub use hooks::{HookEvent, HookRunResult, HookRunner};
 
-const EXTERNAL_MARKETPLACE: &str = "external";
-const BUILTIN_MARKETPLACE: &str = "builtin";
-const BUNDLED_MARKETPLACE: &str = "bundled";
-const SETTINGS_FILE_NAME: &str = "settings.json";
-const REGISTRY_FILE_NAME: &str = "installed.json";
-const MANIFEST_FILE_NAME: &str = "plugin.json";
-const MANIFEST_RELATIVE_PATH: &str = ".claude-plugin/plugin.json";
+const EXTERNAL_MARKETPLACE: &str = "external";     // 外部插件来源标识
+const BUILTIN_MARKETPLACE: &str = "builtin";        // 内置插件来源标识
+const BUNDLED_MARKETPLACE: &str = "bundled";         // 捆绑插件来源标识
+const SETTINGS_FILE_NAME: &str = "settings.json";   // 插件设置文件名
+const REGISTRY_FILE_NAME: &str = "installed.json";   // 已安装插件注册表文件名
+const MANIFEST_FILE_NAME: &str = "plugin.json";      // 插件清单文件名
+const MANIFEST_RELATIVE_PATH: &str = ".claude-plugin/plugin.json"; // 插件清单的相对路径
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -49,6 +64,7 @@ impl PluginKind {
     }
 }
 
+/// 插件元数据：描述一个已注册插件的完整信息。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PluginMetadata {
     pub id: String,
@@ -61,14 +77,18 @@ pub struct PluginMetadata {
     pub root: Option<PathBuf>,
 }
 
+/// 插件钩子定义。每个钩子是一个 shell 命令列表，在工具调用的不同阶段执行：
+/// - PreToolUse: 工具执行前（可修改输入、取消或拒绝）
+/// - PostToolUse: 工具执行成功后
+/// - PostToolUseFailure: 工具执行失败后
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginHooks {
     #[serde(rename = "PreToolUse", default)]
-    pub pre_tool_use: Vec<String>,
+    pub pre_tool_use: Vec<String>,          // 工具执行前的钩子命令列表
     #[serde(rename = "PostToolUse", default)]
-    pub post_tool_use: Vec<String>,
+    pub post_tool_use: Vec<String>,         // 工具执行成功后的钩子命令列表
     #[serde(rename = "PostToolUseFailure", default)]
-    pub post_tool_use_failure: Vec<String>,
+    pub post_tool_use_failure: Vec<String>, // 工具执行失败后的钩子命令列表
 }
 
 impl PluginHooks {
@@ -110,6 +130,8 @@ impl PluginLifecycle {
     }
 }
 
+/// 插件清单（plugin.json 的反序列化结构）。
+/// 声明插件的名称、版本、权限、钩子、工具和命令。
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PluginManifest {
     pub name: String,
